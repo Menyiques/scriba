@@ -491,6 +491,11 @@ def _on_groups(rest):
             groups.append([rest[i:j]]); i=j
     return groups
 
+# El verbo '*' de una cabecera ON (cualquiera o ninguno) en la tabla de
+# respuestas: recolecta numera las direcciones 1-6 y el resto desde el 10, asi
+# que el 7 no es ningun verbo. run_response (rr_chk) lo deja pasar.
+VERBO_TODOS=7
+
 def compile_responses(text, ctx, vocab_id):
     lines=text.split('\n'); entries=[]; i=0
     while i<len(lines):
@@ -516,7 +521,11 @@ def compile_responses(text, ctx, vocab_id):
         for v in verbs:
             for n in nouns:
                 for n2 in nouns2:
-                    vid=0 if v in ('_','*') else vocab_id(v,'verb')
+                    # '_' es sin verbo (0) y '*' cualquiera o ninguno
+                    # (VERBO_TODOS); hasta la 3.2 los dos eran 0 y ON * X
+                    # solo casaba sin verbo, al reves que en PC.
+                    vid=(0 if v=='_' else VERBO_TODOS if v=='*'
+                         else vocab_id(v,'verb'))
                     r1=_ranura(n); r2=_ranura(n2)
                     # Una palabra que no esta en el vocabulario no casa nunca
                     # (como en PC): la entrada sobra. Antes valia 0, que en un
@@ -687,8 +696,23 @@ def compile_game(c, sysm, width=40, filas=0, ficha=None, imagen_intro=False, obj
             ctx.scrlist.append(capabilities.INTRO)
             _intro_idx=len(ctx.scrlist)-1
     # vocabulario
+    # Una palabra que es verbo y nombre (CERRAR y CERRADURA en 5 letras, o los
+    # nombres convertibles de un juego de DAAD) va de verbo con el bit 7 en el
+    # tipo, y el 6 si es convertible, y su entrada de nombre justo detras: el
+    # parser (pa_h) la toma de verbo si la frase no lo tiene y de nombre si ya
+    # lo tiene, como PAWSInterpreter.parse. Hasta la 3.2 el verbo tapaba el
+    # nombre: EXAMINAR CERRADURA se quedaba sin nombre, e I no casaba con
+    # ON * I.
+    import vocab_base as _vb
+    _conv=_vb.convertibles(g, lambda w: _sx.translit(str(w)[:5]).upper())
     vocab=[]
-    for w,vid in c.verbalias.items(): vocab.append((w, vid, 2 if vid<=6 else 0))
+    for w,vid in c.verbalias.items():
+        t=2 if vid<=6 else 0
+        nid=c.nounalias.get(w)
+        if nid is None:
+            vocab.append((w, vid, t)); continue
+        vocab.append((w, vid, t|(0xC0 if w in _conv else 0x80)))
+        vocab.append((w, nid, 1))
     for w,nid in c.nounalias.items(): vocab.append((w, nid, 1))
     # condacts
     cd=g.get('condacts',{})

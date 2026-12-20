@@ -1,8 +1,8 @@
 # SCRIBA
 
 Sistema de autoría de aventuras conversacionales. El juego se escribe en YAML y
-de ahí salen cinco destinos: probador de PC, ZX Spectrum 48K/128K, ZX Spectrum
-Next, Amstrad CPC, MSX2 y .exe de Windows.
+de ahí salen los destinos: probador de PC, ZX Spectrum 48K/128K, ZX Spectrum
+Next, Amstrad CPC, MSX2, Amstrad PCW, ZX-V y .exe de Windows.
 
 ---
 
@@ -39,6 +39,7 @@ Backends:
 | `cpc_nativo.py` | Amstrad CPC, a `.dsk` |
 | `msx2_nativo.py` | MSX2, a cartucho `.rom` (MegaROM ASCII16) |
 | `pcw_nativo.py` | Amstrad PCW 8256/8512, a disco autoarrancable `.dsk` |
+| `zxv_nativo.py` + `zxv/` | ZX-V (RISC-V), a programa `.zxv` con un Z80 dentro |
 | `spectrum_export.py` | ya NO es un backend: queda como biblioteca (`recolecta`, acentos, PSG, dzx0, imágenes) de la que tiran todos los demás |
 
 **`compiler.py::check_predicates()`** detecta predicados no soportados por
@@ -194,7 +195,11 @@ punteros: `print_tpl0` cuenta hasta la que toca), 102 `on_enter`, 104
 como el `_partida` del intérprete (hasta la 3.0 los temporizadores iban
 detrás, y el PC analizaba la orden después de `before_turn`). Los tres ven las
 palabras del turno: en el motor, `pa_rest`; en PC, `PAWSInterpreter._palabras`,
-que `PAWSBasic` toma por defecto. Los `on_enter` son un bloque aparte (`onenterp`, cabecera 102: un `IF
+que `PAWSBasic` toma por defecto. Las respuestas corren siempre, también sin
+verbo y con la línea vacía (`ON * LLAVE` con `VERB _`, como preguntan los
+juegos de DAAD); solo si nada las atiende se dice «No entiendo». En PC, desde
+la 3.2, en `PAWSInterpreter.run` y en el panel de pruebas del editor (antes
+contestaban sin mirarlas). Los `on_enter` son un bloque aparte (`onenterp`, cabecera 102: un `IF
 AT @sala` por sala) que se corre donde lo corre PC: tras `describe` al andar y
 al empezar, y en `c_goto` como una llamada (`call_blk`, la de `CALL`), en el
 sitio. `ENTERED` y `prevloc` quedan sin uso.
@@ -472,6 +477,73 @@ máquina (pero **no comprueba la suma**; la del cargador la asegura un `assert`)
 
 ---
 
+## ZX-V (`zxv_nativo.py`, `zxv/`)
+
+El octavo destino, y el primero que no es un Z80: el ZX-V de Cronomantic
+(especificación en `C:\CLAUDE\ZXV-Pi\docs\zxv\dev_spec.md`, SDK en
+`third_party\zxv_sdk`) es un RV32IMAC a 144 MHz. El `.zxv` lleva un
+**anfitrión en C** (`zxv/scriba_zxv.c`) con un **núcleo Z80 propio**
+(`zxv/z80.c`) que ejecuta el mismo `ENGINE_ASM` y la misma DB. La capa es
+`PLAT_ASM` del Next con las rutinas de máquina cambiadas por
+`_cambia_rutina()`, como en MSX2 y PCW, y cada una es una **llamada al
+anfitrión**: `defb &ED,&FE,n` (en un Z80 de verdad, un NOP de dos bytes). La
+lista de servicios está en la cabecera de `zxv_nativo.py` y en el `enum` de
+`scriba_zxv.c`: **un servicio nuevo, en los dos sitios.** `HALT` es el tic de
+50 Hz (el ZX-V va a 60 y se cuenta con `time_us`) y presenta la pantalla si ha
+cambiado.
+
+- **El binario del anfitrión va en `zxv_host_bin.py`** (base64 + SHA1), que
+  genera `zxv/construye.py` con el GCC de RISC-V de MSYS2
+  (`C:\msys64\mingw64\bin\riscv64-unknown-elf-gcc.exe`; `--gcc`, `--sdk`).
+  Exportar no necesita el compilador; **tocar `scriba_zxv.c` o `z80.c` sí
+  exige volver a correr `construye.py`**, o el `.zxv` seguirá llevando el
+  anfitrión viejo. Sin libc: `memcpy`/`memset` propios, `-mstrict-align` (el
+  ZX-V da excepción con accesos desalineados), carga en `0x20034000`.
+- **El `.zxv`.** Cabecera de 72 bytes, pantalla de carga (la portada, con su
+  paleta) y el programa; detrás, los bancos del formato (`ZXVBANK1`) que la
+  ROM deja abiertos en `PROG_FILE`: `cfg` (cabecera `SCRB`, flags, org,
+  arranque, pila, nº de bancos, la tabla de imágenes por sala y la del SCR),
+  `ram` (la imagen del Z80 en `ORG`), `txt` (los bancos de 16K de la ventana,
+  ids 1, 2, 3…) e `img` (`[paleta 32 B RGB565][filas × 1024 B]`, leídas del
+  fichero al ir a usarlas).
+- **Mapa del Z80**, el del 128K: motor desde `&0200`, pila en `&BFF0`,
+  `&C000` ventana pura. Del lado RISC-V: la RAM del Z80 en `0x2000A000` (la
+  parte oculta de la página 0 de VRAM), la pantalla en sombra en `0x20016000`
+  (se copia a la página 0 en el VBLANK, nunca con `LINK_BUSY`), los bancos 1-6
+  en la página 1 de VRAM y del 7 en adelante tras el BSS (`MAX_BANCOS` 16).
+- **Pantalla**: modo 0, 4 bits por píxel (el píxel par en el nibble **bajo**),
+  42 × 24 con la fuente de 6 px y 2 px de margen. Texto con la tabla de paleta
+  0 (la del Spectrum con BRIGHT en el bit 3); las imágenes llevan la suya en
+  las tablas 1 (sala y tiras SCR), 2 (SCR a pantalla entera) y 3 (portada), y
+  la tabla por línea (`0x20001800`, 8 bytes por línea) elige paleta en sus
+  líneas. CLS y SCROLL mueven también esa elección.
+- **Imágenes**: `img/ZXV/<id>` manda (sin autocontraste), si no
+  `img/Original/<id>`. Sala = 256×64; SCR = tira o pantalla entera (esta con
+  los 8 colores del texto fijos delante).
+- **No hay:** FLASH ni muestras (`SMPPLAY` es `RET`); `CAPS['zxv']`.
+
+### Pruebas
+
+```powershell
+python bateria_zxv.py 'Games\Operacion Tifon Negro\Operacion Tifon Negro.yaml' `
+                      'Games\Operacion Tifon Negro\tifon.pru' --zxv 'C:\...\zxv-cli.exe'
+python zxv\prueba_z80.py 150 3       # núcleo Z80 en C contra z80.py
+```
+
+`bateria_zxv.py` es la de MSX2 con otro emulador (mismo `.pru`, mismo juez,
+`(ENTER)` vacío y la partida parada tras FIN). `zxv-cli` viene en el paquete
+de Windows del emulador del ZX-V (<https://github.com/cronomantic/ZX-V>; `--zxv`,
+`ZXV_CLI` o el `PATH`) y corre con
+`--test --turbo`: el anfitrión del modo prueba (`F_PRUEBA` en `cfg`) manda la
+traza (`OUT (&2F)`) por la salida estándar con la `ECALL` de `write` y sale
+con `exit` al acabar (`OUT (&2D)`). Las pruebas `=== [...]` se saltan si no
+llevan `zxv`. DAS BOOT: 367 comprobaciones en unos dos minutos.
+`prueba_z80.py` compila `prueba_z80.c` con el GCC nativo de MSYS2 y compara
+registros y memoria tras programas aleatorios hechos solo con lo que
+`z80asm` sabe ensamblar; así salió el `PUSH IX` mal ensamblado. Para ver la
+pantalla: `zxv-cli --sd CARPETA --type 'LOAD "juego"\n' --frames N
+--screenshot f.bmp`.
+
 ## Trampas que ya han mordido
 
 - **`run_condacts` recibe la longitud del cuerpo en DE.** `run_response` la
@@ -485,11 +557,30 @@ máquina (pero **no comprueba la suma**; la del cargador la asegura un `assert`)
   PRISE, PASSE era PASSAR, MONTRE era MONTER (los verbos van antes en la
   tabla). La vuelta a 4 es lo de antes, así que EXAM sigue siendo EXAMINAR. La
   tabla guarda 5 letras + id + tipo (7 bytes por palabra) y `build_game_db`
-  poda las entradas que no cambian ninguna búsqueda. Sigue habiendo choques de
-  5 letras (CERRADURA = CERRAR en español). El orden de la tabla es el de
+  poda las entradas que no cambian ninguna búsqueda. El orden de la tabla es el de
   `c.verbalias` en `spectrum_export.recolecta`: las claves internas de los
   verbos van al final a propósito. Para comprobar órdenes en nativo sin
   simulador, imitar `vocab_lookup` sobre `nativecc.compile_game(...)['vocab']`.
+
+- **Una palabra que es verbo y nombre a la vez** (CERRAR y CERRADURA en 5
+  letras; I y NORTE en un juego importado de DAAD) **es el verbo si la frase
+  aún no lo tiene, y si no, el nombre**; si las dos tienen la misma clave en
+  el vocabulario del juego (`vocab_base.convertibles`, los nombres
+  convertibles de DAAD), al hacer de verbo cuenta también como nombre, como
+  en DAAD. Hasta la 3.2 el PC la tomaba siempre por nombre y las máquinas
+  siempre por verbo. En las máquinas, la entrada del verbo lleva el bit 7 en
+  el tipo (y el 6 si es convertible) y la del nombre va **justo detrás**:
+  `pa_h` la lee por `vlhit` + 6, y `build_game_db` quita o deja las dos
+  juntas. En PC, la palabra queda de nombre en `vocab_lookup` y con su verbo
+  en `_ambos`, y `_canon_slot` la lee como verbo en el hueco del verbo. Los
+  dos lados tienen que dar el mismo conjunto de palabras dobles, con la misma
+  excepción: un sinónimo de un verbo de serie que el juego usa de nombre es
+  solo nombre (el `continue` de `recolecta`, `sinonimos_serie` en PC).
+
+- **El `*` del verbo en un `ON` es el verbo 7** (`nativecc.VERBO_TODOS`;
+  ninguna palabra tiene ese número) y `rr_chk` lo deja pasar con cualquier
+  verbo. El 0 es `_`, sin verbo. Hasta la 3.2 los dos eran 0 y `ON * X` solo
+  casaba sin verbo en las máquinas.
 
 - **`#objeto.propiedad` llega a `nativecc` como `('var', '#obj.prop')`.**
   `paws_lang` no distingue una propiedad de una variable; si algo la manda a
@@ -638,13 +729,15 @@ máquina (pero **no comprueba la suma**; la del cargador la asegura un `assert`)
 
 ## Estado
 
-Rama de trabajo: `master`. Scriba 3.0, publicada el 12/10/2026 como
-`Scriba v3.0.zip` (lo monta `build_exe.bat`; ver «Dos registros de cambios»).
-En curso, la 3.1 (`scriba_info` ya lo dice): subrutinas, órdenes a personajes
-(`PARSE`), `DOALL` y los verbos de serie que faltaban en las máquinas; está en
-«Sin publicar» de `NOVEDADES.md`.
-Siete destinos nativos (48K, 128K, Next, CPC Modo 1 y 2, MSX2, PCW 8256/8512)
-más Windows, y cinco idiomas de serie (es, en, pt, ca, fr).
+Rama de trabajo: `master`. Scriba 3.2, del 20/12/2026, como `Scriba
+v3.2.zip` (lo monta `build_exe.bat`; ver «Dos registros de cambios»):
+subrutinas, órdenes a personajes (`PARSE`), `DOALL`, los verbos de serie que
+faltaban en las máquinas, el mismo juego en PC y en las máquinas, el
+importador de DAAD que da juegos jugables y el ZX-V. La 3.1 se quedó en un
+commit, sin publicar, y va dentro de la 3.2; la anterior publicada es la 3.0
+(12/10/2026).
+Ocho destinos nativos (48K, 128K, Next, CPC Modo 1 y 2, MSX2, PCW 8256/8512,
+ZX-V) más Windows, y cinco idiomas de serie (es, en, pt, ca, fr).
 
 **Boriel se ha ido** (v2.54). Todas las máquinas salen del motor nativo Z80 y
 no hay otro camino: se borraron `next_export.py`, `cpc_export.py`,

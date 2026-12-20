@@ -81,6 +81,7 @@ CATALOGO = [
     ('sin_grabar',      "No hay ninguna partida grabada.",          {}, "RECUPERAR sin haber grabado antes"),
     # ── salidas (la linea "Salidas: N S E ...") ──
     ('salidas',         "Salidas:",                                 {}, "Etiqueta de la lista de salidas (ingles: Exits:)"),
+    ('sin_salidas',     "No hay salidas visibles.",                 {}, "Una sala sin ninguna salida (ingles: There are no visible exits.)"),
     ('dir_n',           " N",                                       {}, "Salida Norte (conserva el espacio inicial)"),
     ('dir_s',           " S",                                       {}, "Salida Sur"),
     ('dir_e',           " E",                                       {}, "Salida Este"),

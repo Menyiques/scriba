@@ -289,3 +289,27 @@ def all_for(game):
     lang = meta.get('language')
     ov = meta.get('vocab_base') or {}
     return verbs(lang, ov), dirs(lang, ov), preps(lang, ov)
+
+
+def convertibles(game, norm):
+    """Palabras que el juego declara a la vez de verbo y de nombre bajo la
+    MISMA clave: los nombres convertibles de DAAD y PAWS (I, NORTE...), que
+    ddb2scriba pone en las dos listas. En DAAD, una frase sin verbo toma el
+    nombre convertible de verbo y lo deja tambien de nombre, asi que con I
+    sola casa la entrada "_ I" (ON * I). En Scriba, una palabra que es verbo
+    y nombre hace de verbo si la frase aun no lo tiene, y la convertible, al
+    hacer de verbo, cuenta ademas como nombre. Lo usan el interprete de PC y
+    nativecc, cada uno con su forma de la palabra (norm: 5 letras)."""
+    v = (game or {}).get('vocabulary') or {}
+
+    def por_clave(sec):
+        d = {}
+        for k, al in (v.get(sec) or {}).items():
+            d.setdefault(norm(k), set()).update(
+                [norm(k)] + [norm(a) for a in (al or [])])
+        return d
+    vs, ns = por_clave('verbs'), por_clave('nouns')
+    out = set()
+    for k in vs.keys() & ns.keys():
+        out |= vs[k] & ns[k]
+    return out

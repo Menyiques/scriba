@@ -15,7 +15,8 @@ SNADAC=18                        # COGER TODO sin nada que coger
 SNADAD=19                        # DEJAR TODO sin nada que dejar
 SOSCHAY=20                       # COGER TODO a oscuras
 SVACIO=21                        # ENTER sin nada (linea_vacia, configurable por juego)
-NSYS=22
+SNOEXIT=22                       # una sala sin salidas (sin_salidas), como el PC
+NSYS=23
 # Topes del motor nativo. Las matrices de estado en RAM (FLAGS para las
 # variables; OBJLOC, OBJLIT, OBJOPEN, OBJLOCK y OBJIN para los objetos) van al
 # tamano de cada juego (tamanos_equ), con estos maximos:
@@ -174,15 +175,21 @@ def build_game_db(messages, locations, vocab, objects, responses, startloc, sysv
     # letras (gana siempre la anterior) o si la primera con sus 4 letras ya da
     # el mismo id y tipo (la segunda pasada lo resuelve igual). Quitarlas no
     # cambia el comportamiento y baja el contador.
-    _v5=set(); _p4={}; _dv=[]
-    for _w,_vid,_typ in vocab:
-        _a=(_w.upper()[:5]+'     ')[:5]
+    # Un verbo que es tambien nombre (bit 7 del tipo) lleva detras su entrada
+    # de nombre, con las mismas letras: van y se quitan juntas (pa_h la lee
+    # 6 bytes detras del tipo del verbo), y cuentan las dos al comparar.
+    _v5=set(); _p4={}; _dv=[]; _i=0
+    while _i<len(vocab):
+        _u=vocab[_i:_i+(2 if vocab[_i][2]&0x80 else 1)]
+        _i+=len(_u)
+        _a=(_u[0][0].upper()[:5]+'     ')[:5]
         if _a in _v5: continue
         _v5.add(_a)
+        _k=tuple((_vid,_typ) for _w,_vid,_typ in _u)
         _p=_p4.get(_a[:4])
-        if _p is None: _p4[_a[:4]]=(_vid,_typ)
-        elif _p==(_vid,_typ): continue
-        _dv.append((_w,_vid,_typ))
+        if _p is None: _p4[_a[:4]]=_k
+        elif _p==_k: continue
+        _dv.extend(_u)
     vocab=_dv
     nloc=len(locations); nvocab=len(vocab); nobj=len(objects)
     if nvocab>65535:
@@ -883,10 +890,23 @@ d_nonom:
         call  list_here        ; objetos que hay aqui
         call  newline
         call  newline          ; una linea en blanco: las salidas, aparte
+        pop   hl               ; ...se recupera aqui, que print_msg se lo lleva
+; d_exits: la linea de salidas de una sala (HL -> su numero de salidas, en el
+; registro de loc_record); la de describe y la de SALIDAS (c_exits). Sin
+; ninguna, SNOEXIT ("No hay salidas visibles."), como el PC: hasta la 3.2 salia
+; "Salidas:" sin nada detras.
+d_exits:
+        ld    a,(hl)
+        or    a
+        jr    nz,d_hayex
+        ld    de,SNOEXIT
+        jp    print_msg
+d_hayex:
+        push  hl
         ld    de,SEXITS        ; y las salidas al final, como en el export de
         call  print_msg        ; 128K: descripcion, objetos, salidas
-        pop   hl               ; ...se recupera aqui, que print_msg se lo lleva
-d_exn:  ld    a,(hl)           ; (d_exn: HL -> numero de salidas; c_exits)
+        pop   hl
+d_exn:  ld    a,(hl)           ; (d_exn: HL -> numero de salidas)
         inc   hl
         ld    b,a
         or    a
@@ -3031,14 +3051,33 @@ pa_h:   call  norm_word
         ld    a,e
         cp    1
         jr    z,pa_n
+; Un verbo con el bit 7 en el tipo es tambien un nombre: su entrada de nombre
+; va justo detras en la tabla (nativecc), y vlhit apunta al tipo, asi que el
+; id del nombre esta 6 bytes mas alla. Es el verbo si la frase aun no tiene, y
+; si no, el nombre (CERRAR y CERRADURA en 5 letras). Con el bit 6 ademas
+; (convertible: misma clave de verbo y de nombre, los de DAAD), al hacer de
+; verbo cuenta tambien como nombre, como en DAAD: I sola casa con ON * I.
+; Igual que PAWSInterpreter.parse.
         ld    a,(verbid)
         or    a
-        jr    nz,pa_w
+        jr    nz,pa_amb
         ld    a,d
         ld    (verbid),a
         ld    a,e
+        and   &3F
         ld    (vtype),a
-        jr    pa_w
+        bit   6,e
+        jr    z,pa_w
+pa_nom: push  hl
+        ld    hl,(vlhit)
+        ld    de,6
+        add   hl,de
+        ld    d,(hl)
+        pop   hl
+        jr    pa_n
+pa_amb: bit   7,e
+        jr    z,pa_w
+        jr    pa_nom
 pa_n:   ld    a,(nounid)
         or    a
         jr    z,pa_n1         ; primer nombre
@@ -3124,6 +3163,7 @@ vl_c:   ld    a,(de)
         add   hl,de
         ld    a,(hl)
         inc   hl
+        ld    (vlhit),hl      ; el tipo (pa_h busca detras el nombre)
         ld    e,(hl)
         scf
         ret
@@ -3359,9 +3399,13 @@ rr_len: ld    e,a
         ld    (rnext),hl
         pop   de
         pop   hl
-rr_chk: ld    a,(verbid)
+rr_chk: ld    a,b
+        cp    7               ; ON * ...: cualquier verbo o ninguno
+        jr    z,rr_vok        ; (nativecc.VERBO_TODOS)
+        ld    a,(verbid)
         cp    b
         jr    nz,rr_nx
+rr_vok:
         push  de              ; DE = longitud del cuerpo, la quiere run_condacts
         ld    a,(nounid)
         ld    b,a
@@ -4514,11 +4558,7 @@ cx_luz: ld    a,(curloc)
         call  loc_record
         inc   hl
         inc   hl               ; tras el mensaje de la descripcion
-        push  hl
-        ld    de,SEXITS
-        call  print_msg
-        pop   hl
-        call  d_exn
+        call  d_exits
         jp    rc_loop
 
 c_border:
@@ -5127,6 +5167,7 @@ darkf:    defb 0
 ESTACK:   defs 16
 KEY:      defs 5
 vllen:    defb 0
+vlhit:    defw 0
 INBUF:    defs 41
 OBJLOC:   defs NOBJR         ; las cinco, una entrada por objeto (tamanos_equ)
 OBJLIT:   defs NOBJR
@@ -5973,6 +6014,7 @@ def assemble_engine(org=ORG, db_base=DB, nloc=256, pantallas=None, modo=2,
     L.append('SNADAD equ %d'%SNADAD)
     L.append('SOSCHAY equ %d'%SOSCHAY)
     L.append('SVACIO equ %d'%SVACIO)
+    L.append('SNOEXIT equ %d'%SNOEXIT)
     L.append('CARRIED equ %d'%CARRIED)
     L.append('NOWHERE equ %d'%NOWHERE)
     L.append('WORN equ %d'%WORN)

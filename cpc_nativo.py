@@ -105,6 +105,9 @@ def _sys_msgs_y_salidas(meta):
     msgs += [t('nada_coger'), t('nada_dejar'), t('oscuro_hay')]
     # SVACIO: ENTER sin nada (v2.16). Sin texto propio, el de "No entiendo".
     msgs.append(t('linea_vacia') or t('no_entiendo'))
+    # SNOEXIT: la linea de salidas de una sala sin ninguna (3.2; antes,
+    # "Salidas:" sin nada detras)
+    msgs.append(t('sin_salidas'))
     salidas = {1: t('dir_n').strip(), 2: t('dir_s').strip(), 3: t('dir_e').strip(),
                4: t('dir_o').strip(), 5: t('dir_u').strip(), 6: t('dir_d').strip()}
     return msgs, salidas

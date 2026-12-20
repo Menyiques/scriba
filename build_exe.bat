@@ -69,6 +69,8 @@ python -m PyInstaller --noconfirm --onefile --windowed --name %SNAME% ^
   --hidden-import ddb2scriba ^
   --hidden-import daad_ddb ^
   --hidden-import pcw_nativo ^
+  --hidden-import zxv_nativo ^
+  --hidden-import zxv_host_bin ^
   editor.py
 set PYIERR=%ERRORLEVEL%
 

@@ -11,6 +11,13 @@ Lo que se traduce solo:
   before_turn y el 2 como after_turn (el orden de PAWS y DAAD 1). Los
   subprocesos (PROCESS n) se copian en linea donde se llaman, con una
   variable de "hecho" por nivel para respetar DONE.
+  Los flags de sistema que en Scriba no son una variable: el 1 (los objetos
+  que se llevan) se cuenta antes de leerlo, el 33, el 34 y el 44 (verbo y
+  nombres de la frase) pasan a VERB/NOUN1/NOUN2 y el 38 (la sala) a AT.
+  MOVE 38 y los AUTO* los hace el motor de Scriba, y las entradas de DAAD
+  para "no puedes ir por ahi" que van detras de MOVE 38 se quitan: lo dice
+  el motor. Como en DAAD, si alguna entrada ha hecho algo al acabar la tabla
+  de respuestas, no se dice "No puedes hacerlo" (la variable _HECHO).
 
 Lo que no tiene equivalente en Scriba (ventanas, graficos, PARSE, DOALL,
 indireccion @flag, SAVE/LOAD...) queda como REM en el sitio, y el informe
@@ -26,6 +33,14 @@ import yaml
 
 import daad_ddb
 
+# Nombres convertibles: en una frase sin verbo, DAAD toma el nombre de verbo y
+# lo deja tambien de nombre (los dos con el mismo numero), asi que "I" sola casa
+# con la entrada "_ I". Son los nombres hasta el 39 en los interpretes de DAAD
+# de Uto (LAST_CONVERTIBLE_NOUN en PCDAAD y jDAAD); el 20 era el de PAWS. Se
+# importan como verbo y como nombre con la misma clave, que es como Scriba los
+# reconoce (vocab_base.convertibles).
+ULTIMO_CONVERTIBLE = 39
+
 DIRS = {'N': ('NORTE', 'N'), 'S': ('SUR', 'S'), 'E': ('ESTE', 'E'),
         'O': ('OESTE', 'O', 'W', 'WEST'), 'U': ('SUBIR', 'ARRIB', 'SUBE', 'U', 'SUBO'),
         'D': ('BAJAR', 'ABAJO', 'BAJA', 'D', 'BAJO')}
@@ -36,10 +51,69 @@ SISTEMA = {0: 'oscuro_ver', 6: 'no_entiendo', 7: 'no_direccion', 8: 'no_hacer',
            9: 'llevas_cab', 26: 'no_ves_eso', 28: 'no_llevas_eso',
            23: 'no_puesto'}
 FLAG_PUNTOS, FLAG_TURNOS, FLAG_LOC, FLAG_OSCURO = 30, 31, 38, 0
+# Flags de sistema que Scriba no guarda en una variable. El 1 son los objetos
+# que se llevan (los puestos no cuentan): se cuentan en _F1 (la SUB SUB_LLEVA)
+# justo antes de leerlo. El 33, el 34 y el 44 son el verbo y los dos nombres de
+# la frase (255 = ninguno): sus condiciones pasan a VERB/NOUN1/NOUN2, y lo que
+# los cambia no tiene equivalente (en Scriba no se cambia la frase del turno).
+FLAG_LLEVA, FLAG_VERBO, FLAG_NOMBRE, FLAG_NOMBRE2 = 1, 33, 34, 44
+FLAGS_PALABRA = {FLAG_VERBO: ('VERB', 0), FLAG_NOMBRE: ('NOUN1', 2),
+                 FLAG_NOMBRE2: ('NOUN2', 2)}
+NINGUNA = 255
+SUB_LLEVA = 'DAAD_LLEVA'
+# DAAD dice "No puedes hacer eso" si ninguna entrada de la tabla de respuestas
+# ha hecho nada; Scriba, si ninguna ha llegado a MATCH. _HECHO apunta lo
+# primero: se pone a 1 antes de la primera accion de cada entrada y un ON del
+# final hace MATCH si vale 1.
+HECHO = '_HECHO'
+FALSO = 'NOT AT @l0 AND AT @l0'
+CONDS_FLAG = ('ZERO', 'NOTZERO', 'EQ', 'NOTEQ', 'GT', 'LT')
+# Que parametros de cada condact son flags que se leen
+LEE_FLAG = {'ZERO': (0,), 'NOTZERO': (0,), 'EQ': (0,), 'NOTEQ': (0,), 'GT': (0,),
+            'LT': (0,), 'SAME': (0, 1), 'NOTSAME': (0, 1), 'BIGGER': (0, 1),
+            'SMALLER': (0, 1), 'PRINT': (0,), 'DPRINT': (0,), 'PLUS': (0,),
+            'MINUS': (0,), 'ADD': (0, 1), 'SUB': (0, 1)}
+# ...y cuales los cambian
+ESCRIBE_FLAG = {'SET': 0, 'CLEAR': 0, 'LET': 0, 'PLUS': 0, 'MINUS': 0,
+                'ADD': 1, 'SUB': 1}
+# Palabras de movimiento ademas de las de DIRS (y de las que salen en las
+# conexiones): para saber que entradas son las de "no puedes ir por ahi"
+OTRAS_DIRS = {'NE', 'NORES', 'NO', 'NOROE', 'NW', 'SE', 'SURES', 'SO', 'SUROE',
+              'SW', 'ENTRA', 'DENTR', 'IN', 'SAL', 'SALIR', 'FUERA', 'OUT',
+              'NORTH', 'SOUTH', 'EAST', 'UP', 'DOWN'}
+# Las claves de las direcciones de Scriba: un verbo con una de ellas es el de
+# moverse en esa direccion
+DIR_SCRIBA = ('N', 'S', 'E', 'O', 'U', 'D')
+# Los verbos de serie a los que DAAD pasa el trabajo con AUTOG, AUTOD, AUTOW y
+# AUTOR: el verbo de esas entradas toma su clave, que es como el motor sabe
+# que es el suyo (en La aventura original COGE era AGARR, y no cogia nada)
+AUTO_SERIE = {'AUTOG': 'COGER', 'AUTOD': 'DEJAR', 'AUTOW': 'PONER', 'AUTOR': 'QUITA'}
+
+
+def _es_direccion(pals):
+    """Las palabras de un numero de vocabulario son las de una direccion:
+    alguna lo es, y no solo por ser una letra suelta si hay otras que no lo
+    son (en La aventura original, D es D, DESCR, M y MIRAR: es MIRAR)."""
+    up = [p.upper() for p in pals]
+    dirs = set(OTRAS_DIRS).union(*DIRS.values())
+    largas = [p for p in up if len(p) > 1]
+    return any(p in dirs for p in (largas or up))
 
 
 def _q(s):
     return '"%s"' % s.replace('\\', '\\\\').replace('"', "'")
+
+
+def _prints(texto):
+    """Un texto de DAAD como PRINTs. Un PRINT de Scriba no puede llevar saltos
+    de linea dentro (el guion se lee linea a linea: lo que va detras del salto
+    sale como ordenes desconocidas) y acaba siempre en salto: cada linea es un
+    PRINT, una linea en blanco es un NEWLINE, y los saltos del principio y del
+    final sobran."""
+    if not texto:
+        return []
+    return ['PRINT %s' % _q(s) if s else 'NEWLINE'
+            for s in texto.strip('\n').split('\n')]
 
 
 class Traductor:
@@ -50,6 +124,14 @@ class Traductor:
         self.sin_equivalente = {}       # condact -> veces
         self.aproximados = {}
         self.ok = {}
+        self.usa_lleva = False          # alguna condicion lee el flag 1
+        # numero de verbo -> clave de un verbo de serie (ver AUTO_SERIE)
+        self.serie = {}
+        for v, _n, cs in (ddb.procesos[0] if ddb.procesos else []):
+            auto = self._autos(cs, {0})
+            if auto and v != 255:
+                self.serie.setdefault(v, AUTO_SERIE[auto])
+        self.respuestas = False         # traduciendo la tabla de respuestas
         self.niv = 0                    # profundidad de PROCESS en linea
 
     # ---- nombres ----
@@ -67,13 +149,42 @@ class Traductor:
         self.vars.add(f)
         return '_F%d' % f
 
+    def _autos(self, cs, vistos):
+        """El primer AUTOG/AUTOD/AUTOW/AUTOR de una entrada, mirando tambien
+        dentro de los PROCESS a los que llama (que se copian en linea)."""
+        for c, ind, p in cs:
+            if c in AUTO_SERIE and not ind:
+                return c
+            if (c == 'PROCESS' and not ind and p and p[0] < len(self.x.procesos)
+                    and p[0] not in vistos):
+                vistos.add(p[0])
+                for _v, _n, sub in self.x.procesos[p[0]]:
+                    a = self._autos(sub, vistos)
+                    if a:
+                        return a
+        return None
+
     def palabra(self, tipo, n):
         if n == 255:
             return '_'
-        p = self.x.palabras(tipo, n)
-        if not p and tipo == 0 and n < 20:       # nombres convertibles
-            p = self.x.palabras(2, n)
-        return p[0].upper() if p else ('V%d' % n if tipo == 0 else 'N%d' % n)
+        k = self._clave(tipo, n)
+        return k if k else ('V%d' % n if tipo == 0 else 'N%d' % n)
+
+    def _clave(self, tipo, n):
+        """La clave de un numero de vocabulario, en el vocabulario del YAML y
+        en ON, VERB, NOUN1...: su primera palabra, salvo en un verbo de serie
+        (AUTO_SERIE) y en una letra que en Scriba es una direccion (DIR_SCRIBA)
+        sin serlo aqui, que toma la primera palabra que no sea una de ellas."""
+        p = [w.upper() for w in self.x.palabras(tipo, n)]
+        if not p and tipo == 0 and n <= ULTIMO_CONVERTIBLE:   # convertibles
+            p = [w.upper() for w in self.x.palabras(2, n)]
+        if not p:
+            return None
+        if tipo == 0 and n in self.serie:
+            return self.serie[n]
+        if p[0] in DIR_SCRIBA and not _es_direccion(p):
+            return next((w for w in p if w not in DIR_SCRIBA), p[0])
+        return p[0]
 
     def txt(self, tipo, n):
         if not self.textos:
@@ -93,23 +204,20 @@ class Traductor:
         if c == 'NOTAT':
             return 'NOTAT %s' % self.loc(p[0])
         if c in ('ATGT', 'ATLT'):
-            locs = [i for i in range(x.nloc)
-                    if (i > p[0] if c == 'ATGT' else i < p[0])]
-            if not locs:
-                return 'NOT AT @l0 AND AT @l0'
-            self._cuenta(self.aproximados, c)
-            return '(' + ' OR '.join('AT %s' % self.loc(i) for i in locs) + ')'
+            return self._en_salas([i for i in range(x.nloc)
+                                   if (i > p[0] if c == 'ATGT' else i < p[0])])
         if c in ('PRESENT', 'ABSENT', 'WORN', 'NOTWORN', 'CARRIED', 'NOTCARR'):
             return '%s %s' % (c, self.obj(p[0]))
         if c == 'CHANCE':
             return 'CHANCE %d' % p[0]
+        if c in CONDS_FLAG and p[0] in FLAGS_PALABRA:
+            pred, tipo = FLAGS_PALABRA[p[0]]
+            return self._alguna(pred, tipo, self._sel(c, p, self._codigos(tipo)))
+        if c in CONDS_FLAG and p[0] == FLAG_LOC:
+            return self._en_salas(self._sel(c, p, range(x.nloc)))
         if c in ('ZERO', 'NOTZERO'):
-            if p[0] == FLAG_LOC:
-                return None
             return '%s %s 0' % (self.flag(p[0]), '=' if c == 'ZERO' else '<>')
         if c in ('EQ', 'NOTEQ', 'GT', 'LT'):
-            if p[0] == FLAG_LOC and c in ('EQ', 'NOTEQ'):
-                return '%s %s' % ('AT' if c == 'EQ' else 'NOTAT', self.loc(p[1]))
             op = {'EQ': '=', 'NOTEQ': '<>', 'GT': '>', 'LT': '<'}[c]
             return '%s %s %d' % (self.flag(p[0]), op, p[1])
         if c in ('SAME', 'NOTSAME', 'BIGGER', 'SMALLER'):
@@ -126,17 +234,125 @@ class Traductor:
             return ''
         return None
 
+    @staticmethod
+    def _sel(c, p, todos):
+        """Los valores de todos con los que se cumple la condicion c sobre un
+        flag (ZERO/NOTZERO/EQ/NOTEQ/GT/LT con los parametros p)."""
+        n = p[1] if c in ('EQ', 'NOTEQ', 'GT', 'LT') else 0
+        f = {'ZERO': lambda k: k == 0, 'NOTZERO': lambda k: k != 0,
+             'EQ': lambda k: k == n, 'NOTEQ': lambda k: k != n,
+             'GT': lambda k: k > n, 'LT': lambda k: k < n}[c]
+        return [k for k in todos if f(k)]
+
+    def _en_salas(self, sel):
+        """El jugador esta en una de las salas sel: AT a OR AT b..., o NOTAT
+        de las demas si son menos. Sin parentesis, que el lenguaje no tiene:
+        cada condicion de una entrada va en su propio IF. '' = siempre."""
+        sel = sorted(set(sel))
+        resto = [i for i in range(self.x.nloc) if i not in sel]
+        if not sel:
+            return FALSO
+        if not resto:
+            return ''
+        if len(resto) < len(sel):
+            return ' AND '.join('NOTAT %s' % self.loc(i) for i in resto)
+        return ' OR '.join('AT %s' % self.loc(i) for i in sel)
+
+    def _codigos(self, tipo):
+        """Los numeros de palabra de un tipo, mas 255 (ninguna). Los de verbo
+        llevan los nombres convertibles, que en DAAD tambien hacen de verbo."""
+        voc = self.x.vocabulario
+        if tipo == 0:
+            return {n for _p, n, t in voc
+                    if t == 0 or (t == 2 and n <= ULTIMO_CONVERTIBLE)} | {NINGUNA}
+        return {n for _p, n, t in voc if t == tipo} | {NINGUNA}
+
+    def _alguna(self, pred, tipo, sel):
+        """La palabra del hueco pred (VERB, NOUN1, NOUN2) es una de sel
+        (numeros de palabra; 255 = ninguna, que es VERB _)."""
+        todas = self._codigos(tipo)
+        sel = sorted(set(sel) & todas)
+        resto = sorted(todas - set(sel))
+        pal = lambda n: '_' if n == NINGUNA else self.palabra(tipo, n)
+        if not sel:
+            return FALSO
+        if not resto:
+            return ''
+        if len(resto) < len(sel):
+            return ' AND '.join('NOT %s %s' % (pred, pal(n)) for n in resto)
+        return ' OR '.join('%s %s' % (pred, pal(n)) for n in sel)
+
+    def _movimiento(self):
+        """Los numeros de verbo (los valores del flag 33) de movimiento: los de
+        las conexiones y los de palabras que son una direccion."""
+        x = self.x
+        m = {pal for i in range(x.nloc) for pal, _d in x.conexiones[i]}
+        for tipo in (0, 2):
+            por_num = {}
+            for p, n, t in x.vocabulario:
+                if t == tipo and (tipo == 0 or n <= ULTIMO_CONVERTIBLE):
+                    por_num.setdefault(n, []).append(p)
+            m |= {n for n, ps in por_num.items() if _es_direccion(ps)}
+        return m
+
+    def _solo_movimiento(self, h, v):
+        """La hoja h (con v, el verbo de su cabecera) solo se cumple con una
+        palabra de movimiento: detras de MOVE 38, es la respuesta de DAAD para
+        cuando no se puede ir por ahi."""
+        pos = self._codigos(0)
+        if v != NINGUNA:
+            pos &= {v}
+        for c, ind, p in h:
+            if c == '_NOUN':
+                continue
+            if c == '_VERB':
+                pos &= {p[0]}
+                continue
+            if ind or c not in daad_ddb.CONDICIONES:
+                break
+            if c in CONDS_FLAG and p[0] == FLAG_VERBO:
+                pos &= set(self._sel(c, p, pos))
+        return bool(pos) and pos <= self._movimiento()
+
+    @staticmethod
+    def _marca(h):
+        """Hace falta apuntar en _HECHO que la entrada ha hecho algo? No si no
+        tiene acciones, ni si desde la primera ya no hay condiciones y acaba en
+        DONE, OK o END (llega seguro al MATCH o al final del juego)."""
+        es_cond = lambda c: c in daad_ddb.CONDICIONES or c in ('_VERB', '_NOUN')
+        i = next((j for j, (c, _i, _p) in enumerate(h) if not es_cond(c)), None)
+        if i is None:
+            return False
+        return not (h[-1][0] in ('DONE', 'NOTDONE', 'OK', 'END')
+                    and not any(es_cond(c) for c, _i, _p in h[i:]))
+
     # ---- acciones: lista de lineas ----
     def accion(self, c, p, fin):
         L = []
+        if c in ESCRIBE_FLAG and p[ESCRIBE_FLAG[c]] in FLAGS_PALABRA:
+            return None, None           # cambiar la frase: no hay equivalente
         if c == 'DESC':
             L.append('DESC')
         elif c == 'GOTO':
             L += ['GOTO %s' % self.loc(p[0])]
         elif c in ('MESSAGE', 'MES'):
-            L.append('PRINT %s' % _q(self.txt('MSG', p[0])))
+            L += _prints(self.txt('MSG', p[0]))
         elif c == 'SYSMESS':
-            L.append('PRINT %s' % _q(self.txt('SYS', p[0])))
+            L += _prints(self.txt('SYS', p[0]))
+        elif c == 'LISTAT':
+            # un objeto por linea (un PRINT acaba siempre en salto) y, si no
+            # hay ninguno, el mensaje 53 ("nada")
+            dest = {254: 'INVEN', 253: 'PUESTO', 252: 'NADA', 255: 'AQUI'}.get(
+                p[0], self.loc(p[0]))
+            nada = _prints(self.txt('SYS', 53))
+            L += ['REM LISTAT %d' % p[0]]
+            if nada:
+                self.vars.add('_LISTA')
+                L += ['LET _LISTA = 0', 'DOALL %s' % dest, '  PRINT "{#DOALL}"',
+                      '  LET _LISTA = 1', 'ENDDOALL', 'IF _LISTA = 0 THEN']
+                L += ['  ' + l for l in nada] + ['ENDIF']
+            else:
+                L += ['DOALL %s' % dest, '  PRINT "{#DOALL}"', 'ENDDOALL']
         elif c in ('GET', 'DROP', 'WEAR', 'REMOVE', 'DESTROY'):
             L.append('%s %s' % (c, self.obj(p[0])))
         elif c == 'CREATE':
@@ -178,32 +394,47 @@ class Traductor:
             L.append('PRINT " "')
         elif c == 'CLS':
             L.append('CLS')
-        elif c in ('ANYKEY', 'PAUSE'):
-            L.append('WAIT 1' if c == 'ANYKEY' else 'REM PAUSE %d' % p[0])
+        elif c == 'ANYKEY':             # "pulsa una tecla" y la espera
+            L += _prints(self.txt('SYS', 16)) + ['PAUSE 0']
+        elif c == 'PAUSE':
+            L.append('REM PAUSE %d' % p[0])
         elif c == 'END':
             L.append('END')
         elif c in ('DONE', 'NOTDONE'):
             L.append(fin)
         elif c == 'OK':
-            L += ['PRINT %s' % _q(self.txt('SYS', 15)), fin]
+            L += _prints(self.txt('SYS', 15)) + [fin]
         elif c == 'PUTIN':
             L.append('PUTIN %s %s' % (self.obj(p[0]), self.obj(p[1])))
         elif c == 'TAKEOUT':
             L.append('TAKEOUT %s %s' % (self.obj(p[0]), self.obj(p[1])))
         elif c in ('AUTOG', 'AUTOD', 'AUTOW', 'AUTOR'):
             L.append('REM %s: lo hace solo el motor de Scriba' % c)
+            if self.respuestas:         # lo que diga el motor ya cuenta
+                L.append('LET %s = 0' % HECHO)
             return L, 'auto'
         else:
             return None, None
         return L, None
 
     # ---- una entrada (lista de condacts) -> lineas, anidando condiciones ----
-    def entrada(self, cs, fin, ind):
+    def entrada(self, cs, fin, ind, marca=False):
+        """marca: apuntar en _HECHO, antes de la primera accion que se
+        traduzca, que la entrada ha hecho algo (ver HECHO)."""
         out, abiertos, pad = [], 0, ind
         for c, indir, p in cs:
             if indir:
                 self._cuenta(self.sin_equivalente, c + ' @')
                 out.append(pad + 'REM %s @%s (indireccion)' % (c, p))
+                continue
+            if FLAG_LLEVA in [p[i] for i in LEE_FLAG.get(c, ()) if i < len(p)]:
+                self.usa_lleva = True
+                out.append(pad + 'CALL %s' % SUB_LLEVA)
+            if c == '_MUEVE':           # MOVE 38: lo que diga el motor cuenta
+                # (p[0]: las condiciones de delante ya son de movimiento)
+                t = '' if p[0] else self._alguna('VERB', 0, self._movimiento())
+                out += [pad + 'IF %s THEN' % t, pad + '  LET %s = 0' % HECHO,
+                        pad + 'ENDIF'] if t else [pad + 'LET %s = 0' % HECHO]
                 continue
             if c in ('_VERB', '_NOUN'):
                 out.append(pad + 'IF %s %s THEN' % (
@@ -227,14 +458,20 @@ class Traductor:
                 continue
             if c == 'PROCESS':
                 self._cuenta(self.ok, c)
+                if marca:
+                    out.append(pad + 'LET %s = 1' % HECHO)
+                    marca = False
                 out += self.subproceso(p[0], pad)
                 continue
-            lineas, _ = self.accion(c, p, fin)
+            lineas, tipo = self.accion(c, p, fin)
             if lineas is None:
                 self._cuenta(self.sin_equivalente, c)
                 out.append(pad + 'REM %s %s' % (c, ' '.join(map(str, p))))
                 continue
             self._cuenta(self.ok, c)
+            if marca and tipo != 'auto' and any(not l.startswith('REM') for l in lineas):
+                out.append(pad + 'LET %s = 1' % HECHO)
+                marca = False
             out += [pad + l for l in lineas]
         for _ in range(abiertos):
             pad = pad[:-2]
@@ -309,14 +546,38 @@ class Traductor:
         if n >= len(self.x.procesos):
             return out
         if como_on:
+            self.respuestas = True
+            tras_move = False
             for v, nn, cs in self.x.procesos[n]:
                 for h in self.hojas(cs):
-                    out.append('ON %s %s' % (self.palabra(0, v) if v != 255 else '*',
-                                             self.palabra(2, nn) if nn != 255 else '*'))
-                    cuerpo = self.entrada(h, 'MATCH', '  ')
+                    cab = 'ON %s %s' % (self.palabra(0, v) if v != 255 else '*',
+                                        self.palabra(2, nn) if nn != 255 else '*')
+                    k = next((i for i, (c, ind, p) in enumerate(h)
+                              if c == 'MOVE' and not ind and p[0] == FLAG_LOC), None)
+                    if k is not None:
+                        # mover al jugador por las conexiones: lo hace el motor
+                        # con las salidas de cada sala, despues de las
+                        # respuestas; lo que sigue en la entrada es lo de
+                        # despues de moverse, que tambien hace el motor
+                        self._cuenta(self.ok, 'MOVE')
+                        out += [cab, '  REM MOVE 38: mueve el motor de Scriba, '
+                                'con las salidas de cada sala']
+                        solo = self._solo_movimiento(h[:k], v)
+                        out += self.entrada(h[:k] + [('_MUEVE', False, [solo])], 'MATCH', '  ')
+                        out += ['ENDON', '']
+                        tras_move = True
+                        continue
+                    if tras_move and self._solo_movimiento(h, v):
+                        self._cuenta(self.aproximados, 'no se puede ir (lo dice el motor)')
+                        out += ['REM (entrada de DAAD para cuando no se puede ir por '
+                                'ahi: en Scriba lo dice el motor)', '']
+                        continue
+                    out.append(cab)
+                    cuerpo = self.entrada(h, 'MATCH', '  ', self._marca(h))
                     if any('lo hace solo el motor' in l for l in cuerpo):
                         cuerpo = [l for l in cuerpo if l.strip() != 'MATCH']
                     out += cuerpo + ['ENDON', '']
+            self.respuestas = False
             return out
         # por turno: las entradas en orden; DONE corta el resto del proceso
         self.vars.add('_H0')
@@ -342,13 +603,15 @@ class Traductor:
         for pal, num, tipo in x.vocabulario:
             grupos.setdefault((tipo, num), []).append(pal)
         for (tipo, num), pals in grupos.items():
-            clave = pals[0].upper()
+            clave = self._clave(tipo, num)
             syn = [p.lower() for p in pals]
-            if tipo == 0:
-                verbos[clave] = syn
+            if tipo == 0:               # dos con la misma clave: se juntan
+                lst = verbos.setdefault(clave, [])
+                lst += [s for s in syn if s not in lst]
             elif tipo == 2:
-                nombres[clave] = syn
-                if num < 20:
+                lst = nombres.setdefault(clave, [])
+                lst += [s for s in syn if s not in lst]
+                if num <= ULTIMO_CONVERTIBLE:
                     verbos.setdefault(clave, syn)
         # direcciones -> verbos de Scriba
         def dir_de(num):
@@ -383,12 +646,17 @@ class Traductor:
                 'light_source': i == 0, 'lit': i == 0, 'open': False,
                 'locked': False, 'key': None, 'attributes': []}
         # logica
-        resp = ['REM Importado de DAAD: proceso 0 (respuestas)', '']
+        self.vars.add(HECHO)
+        resp = ['REM Importado de DAAD: proceso 0 (respuestas)', '',
+                'REM %s: alguna entrada ha hecho algo; si es asi, al final no se '
+                'dice "No puedes hacerlo" (como en DAAD)' % HECHO,
+                'ON * *', '  LET %s = 0' % HECHO, 'ENDON', '']
         for pal, a, b in extra:
             resp += ['ON %s * *' % pal, '  IF AT %s THEN' % self.loc(a),
                      '    GOTO %s' % self.loc(b), '    DESC', '    MATCH',
                      '  ENDIF', 'ENDON', '']
         resp += self.tabla(0, True)
+        resp += ['ON * *', '  IF %s <> 0 THEN' % HECHO, '    MATCH', '  ENDIF', 'ENDON']
         antes = ['REM Importado de DAAD: proceso 1'] + self.tabla(1, False)
         despues = ['REM Importado de DAAD: proceso 2'] + self.tabla(2, False)
         variables = {'_PUNTOS': 0, '_TURNOS': 0}
@@ -401,6 +669,11 @@ class Traductor:
             for k, clave in SISTEMA.items():
                 if k < len(x.sistema) and x.sistema[k].strip():
                     mensajes[clave] = x.sistema[k].strip()
+        inicio = ['REM importado de DAAD']
+        if self.usa_lleva:
+            inicio += ['', 'REM DAAD: el flag 1 es cuantos objetos se llevan (los '
+                       'puestos no cuentan)', 'SUB %s' % SUB_LLEVA, '  LET _F1 = 0',
+                       '  DOALL INVEN', '    LET _F1 = _F1 + 1', '  ENDDOALL', 'ENDSUB']
         meta = {'title': 'Importado de DAAD', 'author': '', 'version': '1.0',
                 'language': x.idioma if x.idioma in ('es', 'en') else 'es',
                 'start_location': '@l0', 'max_score': 0, 'start_message': ''}
@@ -410,7 +683,7 @@ class Traductor:
             'metadata': meta, 'variables': variables,
             'vocabulary': {'verbs': verbos, 'nouns': nombres, 'prepositions': {}},
             'locations': locs, 'objects': objs, 'timers': {},
-            'condacts': {'on_start': 'REM importado de DAAD',
+            'condacts': {'on_start': '\n'.join(inicio),
                          'responses': '\n'.join(resp),
                          'before_turn': '\n'.join(antes),
                          'after_turn': '\n'.join(despues), 'on_end': ''},

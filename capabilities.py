@@ -71,7 +71,7 @@ TARGET_LABEL = {
     'spectrum48': 'ZX Spectrum 48K (motor nativo)',
     'spectrum128': 'ZX Spectrum 128K (motor nativo)',
     'next': 'ZX Spectrum Next', 'cpc': 'Amstrad CPC',
-    'msx2': 'MSX2', 'pcw': 'Amstrad PCW',
+    'msx2': 'MSX2', 'pcw': 'Amstrad PCW', 'zxv': 'ZX-V',
 }
 
 # ─── Contrato: qué soporta cada target ───────────────────────────────────────
@@ -135,6 +135,13 @@ CAPS['pcw'] = dict(CAPS_NATIVO,
 CAPS['msx2'] = dict(CAPS_NATIVO,
                     condacts=CAPS_NATIVO['condacts'] - {'BRIGHT', 'FLASH',
                                                         'SAMPLE'})
+# ZX-V (zxv_nativo): el mismo motor, en un Z80 que ejecuta el anfitrion en
+# RISC-V. Los colores del texto son los del Spectrum con BRIGHT (la paleta de
+# siempre del ZX-V), INVERSE va, y el AY es el del 128K. No hay parpadeo
+# (FLASH no hace nada) y las muestras aun no van por los canales de muestras
+# del ZX-V (SMPPLAY es un RET).
+CAPS['zxv'] = dict(CAPS_NATIVO,
+                   condacts=CAPS_NATIVO['condacts'] - {'FLASH', 'SAMPLE'})
 
 
 # ─── Escaneo del juego ───────────────────────────────────────────────────────
@@ -346,7 +353,7 @@ if __name__ == '__main__':
     print('Usados -> condacts:', ', '.join(sorted(used['condacts'])) or '(ninguno)')
     print('         predicados:', ', '.join(sorted(used['predicates'])) or '(ninguno)')
     print('         funciones:', ', '.join(sorted(used['features'])) or '(ninguna)')
-    for t in ('spectrum', 'spectrum48', 'spectrum128', 'next', 'cpc', 'msx2', 'pcw'):
+    for t in ('spectrum', 'spectrum48', 'spectrum128', 'next', 'cpc', 'msx2', 'pcw', 'zxv'):
         r = report(g, t)
         print('\n=== %s ===' % TARGET_LABEL[t])
         print(r if r else '  OK: todo soportado.')

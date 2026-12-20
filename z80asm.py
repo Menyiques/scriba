@@ -162,8 +162,10 @@ def _enc(mnem, ops, cur, sym, final=False):
     if m in ('push','pop'):
         base=0xC5 if m=='push' else 0xC1
         if o[0] in RP_AF: return [base|(RP_AF[o[0]]<<4)]
-        if o[0]=='ix': return [0xDD,base]
-        if o[0]=='iy': return [0xFD,base]
+        # PUSH/POP IX = el de HL (rp 2) con el prefijo: DD E5 / DD E1. Hasta
+        # la 3.1 salia DD C5 (= PUSH BC con un prefijo que no hace nada).
+        if o[0]=='ix': return [0xDD,base|0x20]
+        if o[0]=='iy': return [0xFD,base|0x20]
     if m in CBROT:
         if o[0] in R8: return [0xCB,(CBROT[m]<<3)|R8[o[0]]]
     if m in ('bit','set','res'):

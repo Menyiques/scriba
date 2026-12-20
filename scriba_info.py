@@ -10,7 +10,7 @@ saca de aqui SCRIBA_VERSION para nombrar el ejecutable, asi que la linea
 
 import datetime
 
-SCRIBA_VERSION = '3.1'
+SCRIBA_VERSION = '3.2'
 
 PLATAFORMA = {
     'pc':      'PC (interprete)',
@@ -25,6 +25,7 @@ PLATAFORMA = {
     'cpc':     'Amstrad CPC',
     'msx2':    'MSX2',
     'pcw':     'Amstrad PCW',
+    'zxv':     'ZX-V',
     'windows': 'PC (Windows)',
 }
 

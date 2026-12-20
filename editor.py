@@ -540,6 +540,8 @@ class ScribaEditor:
                        command=self._export_pcw_nativo)
         fm.add_command(label="Exportar Amstrad PCW 8512 (arranque + disco B de 720K)…",
                        command=lambda: self._export_pcw_nativo('8512'))
+        fm.add_command(label="Exportar ZX-V (.zxv)…",
+                       command=self._export_zxv_nativo)
         fm.add_command(label="Exportar para Windows (.exe)…",
                        command=self._export_windows)
         fm.add_command(label="Exportar todos los idiomas y máquinas…",
@@ -7157,6 +7159,110 @@ class ScribaEditor:
 
         threading.Thread(target=trabajo, daemon=True).start()
 
+    def _export_zxv_nativo(self):
+        """Exporta al ZX-V (.zxv): el mismo motor Z80 y la misma base de datos,
+        ejecutados por el anfitrion en RISC-V que lleva el .zxv (zxv_nativo,
+        zxv_host_bin). Modo 0, 42 columnas; las imagenes salen de img/ZXV o,
+        si no, de los masteres de img/Original."""
+        self._commit_active_code_view()
+        if not self.game.get('locations'):
+            messagebox.showinfo('Exportar', 'Abre o crea un juego primero.')
+            return
+        if not self.filepath:
+            messagebox.showinfo('Exportar', 'Guarda el juego (.yaml) primero.')
+            return
+        distdir = self._dir_juego('dist')
+        if not distdir:
+            messagebox.showinfo('Exportar', 'Guarda el juego (.yaml) primero.')
+            return
+        name = os.path.splitext(os.path.basename(self.filepath))[0]
+        path = os.path.join(distdir, self._dist_name(name, 'zxv', 'zxv'))
+        try:
+            here = os.path.dirname(os.path.abspath(__file__))
+            if here not in sys.path:
+                sys.path.insert(0, here)
+            import importlib
+            import zxv_nativo
+            if not getattr(sys, 'frozen', False):
+                for m in ('z80asm', 'txtpack', 'game_engine', 'nativecc',
+                          'font42', 'next_nativo', 'spectrum48_nativo',
+                          'msx2_nativo', 'zxv_host_bin', 'zxv_nativo'):
+                    try:
+                        importlib.reload(importlib.import_module(m))
+                    except Exception:
+                        pass
+                import zxv_nativo
+        except Exception as e:
+            messagebox.showerror('Error al exportar', str(e))
+            return
+        game = copy.deepcopy(self.game)
+        game.pop('_editor', None)
+        game_dir = self._game_root() or os.path.dirname(os.path.abspath(self.filepath))
+
+        import threading
+        win = tk.Toplevel(self.root)
+        win.title('Exportando a ZX-V')
+        win.transient(self.root)
+        win.grab_set()
+        win.resizable(False, False)
+        win.protocol('WM_DELETE_WINDOW', lambda: None)
+        sv_msg = tk.StringVar(value='Convirtiendo imágenes y compilando…')
+        ttk.Label(win, textvariable=sv_msg, width=46,
+                  anchor=tk.W).pack(padx=16, pady=(14, 6))
+        bar = ttk.Progressbar(win, length=320, mode='indeterminate')
+        bar.pack(padx=16, pady=(0, 14))
+        bar.start(12)
+        win.update_idletasks()
+        px = self.root.winfo_rootx() + \
+            (self.root.winfo_width() - win.winfo_reqwidth()) // 2
+        py = self.root.winfo_rooty() + \
+            (self.root.winfo_height() - win.winfo_reqheight()) // 2
+        win.geometry(f'+{max(0, px)}+{max(0, py)}')
+
+        def trabajo():
+            try:
+                info = zxv_nativo.export_zxv(game, path, game_dir=game_dir)
+                msg = ('Exportado al MOTOR NATIVO Z80 para ZX-V (%d columnas, '
+                       'modo 0).\n'
+                       'Programa .zxv de %d KB.\n'
+                       'Motor + base de datos (sin el texto): %d bytes '
+                       '(&%04X–&%04X); libres bajo la pila: %d.\n'
+                       '%d localizaciones · %d objetos · %d imágenes'
+                       % (zxv_nativo.COLS, info['zxv'] // 1024,
+                          info['codigo'] + info['datos'], info['org'],
+                          info['fin'] - 1, info['libre'],
+                          info['localizaciones'], info['objetos'],
+                          len(info['imagenes'])))
+                msg += '\nPortada: %s · Música: %s' % (
+                    'sí' if info['portada'] else 'no (falta img/Original/screen.*)',
+                    'sí' if info['musica'] else 'no')
+                if info.get('pantallas'):
+                    msg += '\nPantallas SCR: ' + ', '.join(info['pantallas'])
+                for av in info.get('avisos') or []:
+                    msg += '\nAviso: %s' % av
+                msg += ('\n\nSe copia a la tarjeta SD del ZX-V (o a la carpeta '
+                        'de la SD del emulador) y se carga con LOAD "%s".'
+                        % os.path.splitext(os.path.basename(path))[0])
+                adv = self._aviso_caps(game, 'zxv')
+                if adv:
+                    msg = adv + '\n\n' + msg
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                self.root.after(0, lambda e=e: (
+                    win.destroy(),
+                    messagebox.showerror('Error al exportar ZX-V', str(e))))
+                return
+
+            def _fin():
+                win.destroy()
+                self.sv_status.set('Exportado a ZX-V (.zxv): ' + path)
+                self._ventana_resultado('Exportar ZX-V', msg, path,
+                                        info.get('presupuesto', ''))
+            self.root.after(0, _fin)
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
     # ── Exportar todo: cada idioma en cada maquina ─────────────────────────
     _MAQUINAS_TODO = (
         ('48', 'ZX Spectrum 48K'),
@@ -7167,6 +7273,7 @@ class ScribaEditor:
         ('msx2', 'MSX2'),
         ('pcw', 'Amstrad PCW 8256'),
         ('pcw8512', 'Amstrad PCW 8512'),
+        ('zxv', 'ZX-V'),
         ('windows', 'Windows (.exe)'),
     )
     _NOMBRE_IDIOMA = {'es': 'Español', 'en': 'English', 'pt': 'Português',
@@ -7289,7 +7396,8 @@ class ScribaEditor:
                       'nativecc', 'font42', 'png2cpc', 'png2next', 'dsk',
                       'empaqueta_nex', 'spectrum_export', 'next_nativo',
                       'spectrum48_nativo', 'spectrum128_nativo', 'cpc_nativo',
-                      'msx2_nativo', 'pcw_nativo', 'traduccion', 'scriba_pack'):
+                      'msx2_nativo', 'pcw_nativo', 'zxv_host_bin', 'zxv_nativo',
+                      'traduccion', 'scriba_pack'):
                 try:
                     importlib.reload(importlib.import_module(m))
                 except Exception:
@@ -7410,7 +7518,7 @@ class ScribaEditor:
             return os.path.join(dist, self._dist_name(name, plat, ext, cod))
         caps = {'48': 'spectrum48', '128': 'spectrum128', 'next': 'next',
                 'cpc1': 'cpc', 'cpc2': 'cpc', 'msx2': 'msx2', 'pcw': 'pcw',
-                'pcw8512': 'pcw'}.get(maq)
+                'pcw8512': 'pcw', 'zxv': 'zxv'}.get(maq)
         if maq in ('48', '128'):
             import spectrum48_nativo
             import spectrum128_nativo
@@ -7436,6 +7544,10 @@ class ScribaEditor:
             import msx2_nativo
             path = destino('msx2', 'rom')
             msx2_nativo.export_rom(game, path, game_dir=raiz)
+        elif maq == 'zxv':
+            import zxv_nativo
+            path = destino('zxv', 'zxv')
+            zxv_nativo.export_zxv(game, path, game_dir=raiz)
         elif maq in ('pcw', 'pcw8512'):
             import pcw_nativo
             path = destino(maq, 'dsk')
@@ -7997,31 +8109,37 @@ class InterpreterWindow:
             return
         if not i.running:
             return self.editor.root.after(0, self._end)
-        if not text:
+        # las respuestas corren tambien sin verbo y con la linea vacia, como
+        # en el interprete y en las maquinas (ON * LLAVE con VERB _)
+        enter_section('responses')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            handled = False
+            resp_script = i.condacts.get('responses', '')
+            if resp_script:
+                basic = make_basic(verb, noun1, noun2)
+                basic.run(resp_script)
+                # MATCH o fin de partida (END): no caer a los built-ins
+                handled = basic._stop or not i.running
+        self._write(buf.getvalue())
+        leave_section()
+        if handled:
+            pass
+        elif not text:
             self._write((i._t('linea_vacia') or i._no_entiendo()) + chr(10), 'warn')
         elif not verb:
             self._write(i._no_entiendo() + chr(10), 'warn')
             # El turno cuenta igualmente: timers y after_turn corren abajo
             # (paridad con el CLI; antes el reloj se congelaba).
         else:
-            enter_section('responses')
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                handled = False
-                resp_script = i.condacts.get('responses', '')
-                if resp_script:
-                    basic = make_basic(verb, noun1, noun2)
-                    basic.run(resp_script)
-                    # MATCH o fin de partida (END): no caer a los built-ins
-                    handled = basic._stop or not i.running
-                if not handled:
-                    handled = i.find_response(verb, noun1, noun2)
+                handled = i.find_response(verb, noun1, noun2)
                 if not handled:
                     handled = i.handle_builtin(verb, noun1, noun2)
                 if not handled:
                     print(i._t('no_hacer'))
             self._write(buf.getvalue())
-            leave_section()
         if not alive():
             return
         if not i.running:

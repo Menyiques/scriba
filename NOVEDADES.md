@@ -12,6 +12,40 @@ y **Correcciones**. Al publicar, mueve lo acumulado de «Sin publicar» a la nue
 
 ### Novedades
 - (añade aquí lo que vaya entrando para la próxima versión)
+
+---
+
+## 3.2 — 2026-12-20 — El ZX-V, subrutinas, órdenes a personajes y DOALL, y el mismo juego en PC y en las máquinas
+
+Incluye la 3.1, que no llegó a publicarse.
+
+### Novedades
+- **ZX-V, la octava máquina: «Exportar ZX-V (.zxv)…».** Lo hace
+  `zxv_nativo.py`: un programa `.zxv` para el ZX-V de Cronomantic (RISC-V a 144 MHz con un vídeo
+  de 4 bits por píxel heredero del Spectrum), en modo 0: 256×192 a 16 colores,
+  42 columnas con la fuente de siempre. El ZX-V no es un Z80, así que el
+  `.zxv` lleva un anfitrión en C (`zxv/scriba_zxv.c`) con un núcleo Z80
+  propio (`zxv/z80.c`) que ejecuta el mismo motor y la misma base de datos que
+  las demás máquinas; lo que en ellas es hardware (pintar un carácter, borrar,
+  hacer scroll, el teclado, el AY, paginar, las imágenes) aquí son llamadas al
+  anfitrión (`ED FE n`). El mapa es el del 128K: motor y DB desde `&0200`,
+  pila en `&BFF0` y `&C000` de ventana para los bancos de texto, música y FX.
+  Las imágenes de sala son tiras de 256×64 con su propia paleta de 16 colores
+  (cada línea de pantalla escoge paleta, así que conviven con los 16 colores
+  del Spectrum del texto); la portada va de pantalla de carga del `.zxv`, así
+  que se ve mientras carga, y luego de título con su música, y la música y los
+  FX van por el AY del ZX-V. Las imágenes se leen del
+  fichero al entrar en la sala, no ocupan RAM. `img/ZXV/<id>` manda; si no,
+  `img/Original/<id>`. El binario del anfitrión va en `zxv_host_bin.py`, que
+  genera `zxv/construye.py` con el GCC de RISC-V (no hace falta para exportar).
+  Sin FLASH ni muestras digitalizadas por ahora.
+- **`bateria_zxv.py`: la batería de un juego en el emulador del ZX-V**
+  (`zxv-cli --test`), con el mismo `.pru` y el mismo juez que las del Next y
+  el MSX2. El `.zxv` de pruebas lleva el guion en sus últimos bancos y el
+  anfitrión saca la traza por la salida estándar del emulador. DAS BOOT pasa
+  sus 367 comprobaciones (92 pruebas, 3.882 órdenes) en dos minutos.
+  `zxv/prueba_z80.py` compara el núcleo Z80 en C con el de `z80.py`
+  instrucción a instrucción sobre programas aleatorios.
 - **`build_exe.bat` pone al día `NOVEDADES_distribucion.md`**, las novedades
   para el usuario que van en el zip de Scriba (`novedades_distribucion.py`): la
   versión del título sale de `scriba_info.py`, y una sección «Últimos cambios»
@@ -79,6 +113,84 @@ y **Correcciones**. Al publicar, mueve lo acumulado de «Sin publicar» a la nue
   `ISAT #x AQUI`, `#x.isat = AQUI` y `PUT #x AQUI`.
 
 ### Correcciones
+- **Importar DAAD: las condiciones de varias salas, sin paréntesis.** ATGT y
+  ATLT salían como `(AT @l13 OR AT @l14 …)`, y el lenguaje no tiene
+  paréntesis: el PC avisaba («condición desconocida '(AT'») y la tomaba por
+  falsa, y el validador daba 14 avisos en *La aventura original*. Cada
+  condición de una entrada va en su propio `IF`, así que no hacen falta: sale
+  `AT a OR AT b …`, o `NOTAT` de las salas que no son, si son menos. Igual con
+  las comparaciones del flag 38 (la sala).
+- **Importar DAAD: los flags de sistema que en Scriba no son una variable.**
+  El 1, cuántos objetos se llevan (sin los puestos), era una variable más,
+  siempre a 0: INVENTARIO decía siempre «No tienes nada.» y *La aventura
+  original* no se podía acabar (para entrar en la caverna hay que llevar cinco
+  cosas). Ahora se cuenta justo antes de leerlo, con una `SUB DAAD_LLEVA` que
+  recorre `DOALL INVEN`. El 33, el 34 y el 44 (el verbo y los dos nombres de
+  la frase; 255 es ninguno) pasan a `VERB`, `NOUN1` y `NOUN2`: `LT 33 14` es
+  la lista de los verbos del 0 al 13. Lo que los cambia no tiene equivalente y
+  queda en REM. `LISTAT` lista los objetos de su sitio, uno por línea, y el
+  mensaje 53 si no hay ninguno.
+- **Importar DAAD: moverse, coger y dejar los hace el motor.** `MOVE 38` (y lo
+  que la sigue en su entrada) lo hace el motor con las salidas de cada sala, y
+  las entradas de detrás que solo valen para palabras de movimiento («No puedes
+  ir al norte. La única salida es…») se quitan: ese mensaje también lo da el
+  motor. Eran las que, con el flag 33 siempre a 0, soltaban «No puedes / ir al
+  / .» tras cualquier orden. El verbo de una entrada con `AUTOG`, `AUTOD`,
+  `AUTOW` o `AUTOR` toma la clave del verbo de serie (COGER, DEJAR, PONER,
+  QUITA), que es como el motor sabe que es el suyo: en *La aventura original*
+  COGE era AGARR y no se podía coger nada. Y una letra que en Scriba es una
+  dirección deja de ser la clave de un verbo que no lo es: allí D era MIRAR
+  (D, DESCR, M, MIRAR), y MIRAR intentaba bajar.
+- **Importar DAAD: «No puedes hacerlo» solo si ninguna entrada ha hecho
+  nada.** DAAD lo dice si al acabar la tabla de respuestas nada ha hecho nada;
+  Scriba, si nada ha llegado a `MATCH`. La variable `_HECHO` lo apunta antes
+  de la primera acción de cada entrada, un `ON * *` del final hace `MATCH` si
+  vale 1, y la vuelven a 0 las entradas que pasan el trabajo al motor. «No
+  tienes nada.» ya no va seguido de «No puedes hacerlo.».
+- **Importar DAAD: textos de varias líneas y ANYKEY.** Un `PRINT` no puede
+  llevar saltos de línea (el guion se lee línea a línea y el resto salía como
+  órdenes desconocidas): cada línea es un `PRINT`, y una en blanco, un
+  `NEWLINE`. ANYKEY era `WAIT 1`, que no existe: ahora es el mensaje 16 y
+  `PAUSE 0`.
+- **PC: las respuestas corren también sin verbo y con la línea vacía, como en
+  las máquinas.** `ON * LLAVE` con `VERB _` contesta a «LLAVE» sola, que es
+  como preguntan los juegos de DAAD, y un `ON * *` ve también la línea vacía.
+  El PC decía «No entiendo eso.» sin mirarlas; si nada la atiende, sigue
+  diciéndolo. En el intérprete y en el panel de pruebas del editor.
+- ***La aventura original* 1.1**: todo lo de arriba, aplicado a mano sobre el
+  YAML, porque no está el `.ddb` para importarlo otra vez. El validador ya no
+  da avisos, se pueden coger y dejar las cosas, e INVENTARIO lista lo que se
+  lleva; responde igual en PC, 128K y ZX-V. Queda la condición del flag 34 en
+  CARGA: sin el `.ddb` no se sabe qué nombre es el 99.
+- **Una sala sin salidas dice «No hay salidas visibles.» también en las
+  máquinas.** Al describirla y con SALIDAS, como en PC (el mensaje
+  `sin_salidas`, que el autor puede cambiar en el editor). Las máquinas
+  escribían «Salidas:» sin nada detrás.
+- **Una palabra que es verbo y nombre a la vez se entiende igual en PC y en
+  las máquinas.** Pasa con las 5 letras (CERRAR y CERRADURA son CERRA) y con
+  los nombres convertibles de un juego importado de DAAD (I, NORTE), que el
+  importador pone de verbo y de nombre. El PC la tomaba siempre por nombre:
+  en DAS BOOT, «CERRAR PUERTA» daba «No entiendo eso.». Las máquinas, siempre
+  por verbo: «EXAMINAR CERRADURA» se quedaba sin nombre y describía la sala.
+  Ahora, en todas partes, es el verbo si la frase aún no tiene y el nombre si
+  ya lo tiene. Y si el verbo y el nombre tienen la misma clave (los
+  convertibles), al hacer de verbo cuenta también como nombre, como en DAAD:
+  con «I» sola casa `ON * I`. Sigue valiendo lo de antes para los sinónimos
+  de los verbos de serie que el juego usa de nombre (GUARDAR de GRABAR y el
+  GUARDIA de DAS BOOT): son solo nombre.
+- **`ON * …` en las máquinas: el `*` del verbo es cualquier verbo, o
+  ninguno.** Como en PC y como dice el manual. Se compilaba igual que `_` y
+  solo casaba con las órdenes sin verbo. Entre las dos cosas, INVENTARIO daba
+  «Lo siento, no te entiendo.» en PC y «No puedes hacerlo.» en las máquinas
+  en *La aventura original*; ahora las dos corren el inventario del juego.
+- **Importar DAAD: los nombres convertibles son los del 0 al 39.** Así es en
+  los intérpretes de DAAD (PCDAAD y jDAAD); el importador usaba el límite de
+  PAWS, 20.
+- **`z80asm` ensamblaba mal `PUSH IX`/`POP IX` (y los de IY)**: daba `DD C5`
+  (un `PUSH BC` con un prefijo que no hace nada) en vez de `DD E5`. Solo lo
+  usaba la rutina de la música del título (`mplay`), que guardaba BC donde
+  creía guardar IX; salía bien porque nadie tocaba IX por el medio. Lo
+  destapó el núcleo Z80 del ZX-V al compararlo con `z80.py`.
 - **Los mensajes de serie dicen lo mismo en PC y en las máquinas.** Una orden
   que se entiende pero que nada atiende da «No puedes hacer eso.» (las máquinas
   decían «No entiendo eso.»), y una que no se entiende, «No entiendo eso.» en

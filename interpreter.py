@@ -507,14 +507,17 @@ class PAWSBasic:
             self.pos += 1
     # ── ON / ENDON / MATCH ──────────────────────────────────────────────────
 
-    def _canon_slot(self, slot):
+    def _canon_slot(self, slot, verbo=False):
         """Normaliza los tokens de un hueco ON a la forma canónica de 5 letras
         que produce el parser (p.ej. 'puerta'->'PUERT', 'norte'->'N'), igual que
         el motor compilado. '*' y '_' se dejan intactos. Sin esto, un token de
-        más de 5 letras (como 'puerta') nunca casaría con el canónico 'PUERT'."""
+        más de 5 letras (como 'puerta') nunca casaría con el canónico 'PUERT'.
+        verbo=True es el hueco del verbo: una palabra que es verbo y nombre a
+        la vez vale ahí por el verbo, como en nativecc.vocab_id."""
         if slot in ('*', '_'):
             return slot
         vl = getattr(self.interp, 'vocab_lookup', {}) or {}
+        amb = getattr(self.interp, '_ambos', {}) if verbo else {}
         objs = getattr(self.interp, 'objects', {}) or {}
         id_ci = {oid.upper(): oid for oid in objs}
         out = []
@@ -528,6 +531,9 @@ class PAWSBasic:
             if c5 == 'SALIR' and getattr(self.interp, 'legado_salir', False):
                 out.append('ACABA')
                 continue
+            if c5 in amb:
+                out.append(amb[c5][0])
+                continue
             entry = vl.get(c5)
             out.append(entry[1] if entry else c5)
         return out
@@ -537,7 +543,8 @@ class PAWSBasic:
         palabra, * (cualquiera), _ (ninguno) o alternativas (A OR B)."""
         rest = line.split(None, 1)
         rest = rest[1] if len(rest) > 1 else ''
-        s = [self._canon_slot(x) for x in paws_lang.parse_on(rest)]
+        s = [self._canon_slot(x, i == 0)
+             for i, x in enumerate(paws_lang.parse_on(rest))]
         return (paws_lang.on_slot_matches(s[0], self._current_verb) and
                 paws_lang.on_slot_matches(s[1], self._current_noun1) and
                 paws_lang.on_slot_matches(s[2], self._current_noun2))
@@ -606,7 +613,8 @@ class PAWSBasic:
                 return True
             if pattern == '_':
                 return actual is None
-            return actual is not None and actual == self._canon_slot([pattern])[0]
+            return actual is not None and actual == self._canon_slot(
+                [pattern], name == 'VERB')[0]
         return self.interp.check_condition({"condition": name, "args": args})
 
     def _getvar(self, n):
@@ -969,6 +977,7 @@ class PAWSInterpreter:
         self._sin_turno = False      # la orden de este turno no lo gasta
         self._acabada = False        # termino con END o ACABAR (no al cerrar)
         self.vocab_lookup = {}  # siempre se reconstruye desde el juego
+        self._ambos = {}        # palabra -> (verbo, convertible): ver _build_vocab_lookup
         self.responses = game.get("responses", {}).get("entries", [])
         self.condacts = game.get("condacts", {})
 
@@ -1037,8 +1046,10 @@ class PAWSInterpreter:
         # Palabra especial TODO ("COGER TODO") — integrada en el intérprete, en
         # el idioma del juego (tout, tot, tudo...) y siempre TODO y ALL. El
         # vocabulario del juego se carga después y puede redefinirla.
+        nombres = {}        # palabra -> nombre, sin contar los verbos
         for alias in vocab_base.todo(_lang):
             self.vocab_lookup[alias[:5].upper()] = ("NOUN", "TODO")
+            nombres[alias[:5].upper()] = "TODO"
 
         # Las palabras de SALIDAS de serie: un verbo SALIR de los de antes (el de
         # abandonar) no se las lleva, que era justo el problema.
@@ -1071,6 +1082,10 @@ class PAWSInterpreter:
             if not legado:
                 self.vocab_lookup[raw_canonical] = ("VERB", canonical)
 
+        # Lo que es verbo antes de cargar los nombres: una palabra que acaba
+        # siendo las dos cosas guarda aqui su verbo (ver el final).
+        verbos = {w: c for w, (t, c) in self.vocab_lookup.items() if t == "VERB"}
+
         # Nombre de cada OBJETO autorregistrado (como hace el motor): así el
         # jugador puede referirse al objeto por su noun aunque NO exista una
         # entrada en vocabulary.nouns. Esa entrada queda solo para sinónimos.
@@ -1078,18 +1093,50 @@ class PAWSInterpreter:
             n5 = (_obj.get("noun") or "")[:5].upper()
             if n5:
                 self.vocab_lookup.setdefault(n5, ("NOUN", n5))
+                nombres.setdefault(n5, n5)
 
         for noun_key, aliases in vocab.get("nouns", {}).items():
             canonical = noun_key[:5].upper()
             for alias in aliases:
                 self.vocab_lookup[alias[:5].upper()] = ("NOUN", canonical)
+                nombres[alias[:5].upper()] = canonical
             self.vocab_lookup[canonical] = ("NOUN", canonical)
+            nombres[canonical] = canonical
 
         for prep_key, aliases in vocab.get("prepositions", {}).items():
             canonical = prep_key[:5].upper()
             for alias in aliases:
                 self.vocab_lookup[alias[:5].upper()] = ("PREP", canonical)
             self.vocab_lookup[canonical] = ("PREP", canonical)
+
+        # Una palabra que es verbo y nombre a la vez (CERRAR y CERRADURA en 5
+        # letras; I y NORTE en un juego importado de DAAD, donde son nombres
+        # convertibles) queda de nombre en vocab_lookup y con su verbo en
+        # _ambos, y parse() decide por la posicion: es el verbo si la frase aun
+        # no lo tiene y el nombre si ya lo tiene. Si verbo y nombre tienen la
+        # misma clave (convertible), al hacer de verbo cuenta tambien como
+        # nombre, como en DAAD. Lo mismo que el motor de las maquinas
+        # (nativecc: la entrada del verbo marcada y la del nombre detras).
+        # Excepcion, tambien como en las maquinas (recolecta): un sinonimo de
+        # un verbo de serie que el juego usa de nombre es solo nombre (GUARDAR
+        # de GRABAR y GUARD, el guardia, en DAS BOOT); la clave del verbo de
+        # serie y las direcciones no.
+        del_juego = set()
+        for verb_key, aliases in vocab.get("verbs", {}).items():
+            del_juego.add(verb_key[:5].upper())
+            del_juego.update(a[:5].upper() for a in (aliases or []))
+        sinonimos_serie = {a[:5].upper() for syns in vb_verbs.values() for a in syns}
+        sinonimos_serie -= set(vb_verbs) | set(vb_dirs) | set(dir_verb_map) | del_juego
+        conv = vocab_base.convertibles(self.game, lambda w: str(w)[:5].upper())
+        self._ambos = {}
+        for w, ncan in nombres.items():
+            vcan = verbos.get(w)
+            e = self.vocab_lookup.get(w)
+            if vcan is None or not e or e[0] == "PREP":
+                continue
+            self.vocab_lookup[w] = ("NOUN", ncan)
+            if w not in sinonimos_serie:
+                self._ambos[w] = (vcan, w in conv)
 
     # ─── PARSER ──────────────────────────────────────────────────────────────
 
@@ -1137,6 +1184,7 @@ class PAWSInterpreter:
 
         for word in words:
             w5 = word[:5]
+            clave = w5
             entry = self.vocab_lookup.get(w5)
             if not entry and len(w5) >= 3:
                 # Coincidencia parcial solo por prefijo y con un mínimo de
@@ -1147,9 +1195,16 @@ class PAWSInterpreter:
                               if key.startswith(w5)]
                 if candidates:
                     candidates.sort(key=lambda kv: (len(kv[0]), kv[0]))
-                    entry = candidates[0][1]
+                    clave, entry = candidates[0]
 
             if entry:
+                # Verbo y nombre a la vez: verbo si aun no hay, y si no, nombre;
+                # el convertible hace las dos cosas (ver _build_vocab_lookup).
+                amb = self._ambos.get(clave)
+                if amb is not None and verb is None:
+                    verb = amb[0]
+                    if not amb[1]:
+                        continue
                 tipo, canonical = entry
                 if tipo == "VERB" and verb is None:
                     verb = canonical
@@ -2411,7 +2466,29 @@ class PAWSInterpreter:
             if not self.running:
                 break
 
-            if vacia:
+            # 1. Responses en BASIC (condacts.responses con ON/ENDON/MATCH).
+            # Corren tambien sin verbo y con la linea vacia, como en las
+            # maquinas (dispatch: run_response antes de d_vacio): ON * LLAVE
+            # con VERB _ contesta a un nombre suelto, que es como los juegos
+            # de DAAD preguntan algo. Hasta la 3.2 el PC decia "No entiendo"
+            # sin mirarlas.
+            handled = False
+            resp_script = self.condacts.get("responses", "")
+            if resp_script:
+                basic = PAWSBasic(self)
+                basic._current_verb  = verb
+                basic._current_noun1 = noun1
+                basic._current_noun2 = noun2
+                basic.run(resp_script)
+                # MATCH fue llamado, o el script terminó la partida (END):
+                # en ambos casos no hay que caer a los built-ins (END
+                # detiene el script antes de su MATCH y sin esto se
+                # imprimía "No puedes hacer eso." tras el final).
+                handled = basic._stop or not self.running
+
+            if handled:
+                pass
+            elif vacia:
                 print(self._t('linea_vacia') or self._no_entiendo())
             elif not verb:
                 print(self._no_entiendo())
@@ -2419,21 +2496,6 @@ class PAWSInterpreter:
                 # timers y after_turn también deben correr (antes se saltaban
                 # y el reloj de misión se congelaba con entradas no válidas).
             else:
-                # 1. Responses en BASIC (condacts.responses con ON/ENDON/MATCH)
-                handled = False
-                resp_script = self.condacts.get("responses", "")
-                if resp_script:
-                    basic = PAWSBasic(self)
-                    basic._current_verb  = verb
-                    basic._current_noun1 = noun1
-                    basic._current_noun2 = noun2
-                    basic.run(resp_script)
-                    # MATCH fue llamado, o el script terminó la partida (END):
-                    # en ambos casos no hay que caer a los built-ins (END
-                    # detiene el script antes de su MATCH y sin esto se
-                    # imprimía "No puedes hacer eso." tras el final).
-                    handled = basic._stop or not self.running
-
                 # 2. Responses en formato JSON legacy (compatibilidad)
                 if not handled:
                     handled = self.find_response(verb, noun1, noun2)
